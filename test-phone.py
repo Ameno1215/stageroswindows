@@ -166,7 +166,7 @@ def run():
 
     if MODEL == "tx40":
         robot.load_environnement("C:/Users/Azur_Local_User/Documents/DEV/ROS/env/tx40.json")
-    if MODEL == "lite6":
+    elif MODEL == "lite6":
         robot.load_environnement("C:/Users/Azur_Local_User/Documents/DEV/ROS/env/lite6.json")
     else:
         robot.load_environnement("C:/Users/Azur_Local_User/Documents/DEV/ROS/env/vs060.json")
@@ -186,7 +186,7 @@ def run():
     if MODEL == "tx40":
         inputStorage = box1_staubli
         outputStorage = box2_staubli
-    if MODEL == "lite6":
+    elif MODEL == "lite6":
         inputStorage = box1_lite
         outputStorage = box2_lite
     else:
@@ -235,7 +235,7 @@ def run():
                             action="ADD",
                             enable_collision=False
                         )
-                    if MODEL == "lite6":
+                    elif MODEL == "lite6":
                         robot.manage_box(
                             box_id=f"{phone.commercial_name}",
                             x=pos.x-UFACTORY_PLATE_OFFSET, y=pos.y, z=pos.z,
@@ -264,7 +264,7 @@ def run():
                         a=1, r=0, g=1, b=0,
                         action="ADD"
                     )
-                if MODEL == "lite6":
+                elif MODEL == "lite6":
                     robot.manage_mesh(
                         mesh_id=f"plaque{plate.plate_number}",
                         mesh_path=to_path_real(plate.mesh_path),
@@ -398,7 +398,7 @@ def run():
                                 cartesian_path=CARTESIAN_PATH,
                                 execute=True
                             )
-                        if MODEL == "lite6":
+                        elif MODEL == "lite6":
                             robot.move_approach(
                                 x=pos.x-UFACTORY_PLATE_OFFSET, y=pos.y, z=pos.z,
                                 r1=pos.rx, r2=pos.ry, r3=pos.rz,
@@ -523,7 +523,7 @@ def run():
                         else:
                             inputStorage = box1_staubli
                             outputStorage = box2_staubli
-                    if MODEL == "lite6":
+                    elif MODEL == "lite6":
                         if inputStorage is box1_lite:
                             inputStorage = box2_lite
                             outputStorage = box1_lite
