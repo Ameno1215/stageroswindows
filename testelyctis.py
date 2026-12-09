@@ -166,7 +166,7 @@ def run():
 
     # return
 
-    # robot.start_trace()
+    robot.start_trace()
     
     robot.move_to_home()
 
@@ -518,7 +518,7 @@ def run():
     time.sleep(2)
 
     print(robot.set_servo_on(False))
-    # robot.stop_trace()
+    robot.stop_trace()
     
     robot.clear_environment()
 
