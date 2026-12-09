@@ -1,0 +1,52 @@
+{
+  "plate_number": 2,
+  "mesh_path": "plates2/plate2/plaque2.obj",
+  "mesh_offset_x": 0,
+  "mesh_offset_y": 0, 
+  "mesh_offset_z": 0,
+  "mesh_rotation_x": 0,
+  "mesh_rotation_y": 0, 
+  "mesh_rotation_z": 90,
+  "list_readers": [
+    {
+      "reader_name": "ELYCTIS CL reader 000000000001A3AB 0",
+      "reader_brand": "Elyctis",
+      "reader_model": "IDBOX 121",
+      "baudrate": 848,
+      "reader_market": "ID",
+      "reader_number": "2.1",
+      "minimum_height": 0,
+      "maximum_height": 50,
+      "relay_number": 1,
+      "wait_power": 5000,
+      "include_in_test": true,
+      "list_position": [
+        {"position_label": "Antenna back: center",       "x": 4834, "y": 1179, "z": 999,  "rx": 1799, "ry": 512, "rz": -1443},
+        {"position_label": "Antenna back: corner X+ Y+", "x": 4708, "y": 1273, "z": 941,  "rx": 1799, "ry": 512, "rz": -1443},
+        {"position_label": "Antenna back: corner X- Y+", "x": 4784, "y": 1328, "z": 1058, "rx": 1799, "ry": 512, "rz": -1443},
+        {"position_label": "Antenna back: corner X- Y-", "x": 4960, "y": 1085, "z": 1057, "rx": 1799, "ry": 512, "rz": -1443},
+        {"position_label": "Antenna back: corner X+ Y-", "x": 4884, "y": 1030, "z": 940,  "rx": 1799, "ry": 512, "rz": -1443}
+      ]
+    },
+    {
+      "reader_name": "ELYCTIS CL reader 000000000001A3AB 0",
+      "reader_brand": "Elyctis",
+      "reader_model": "IDBOX 141",
+      "baudrate": 848,
+      "reader_market": "ID",
+      "reader_number": "2.1",
+      "minimum_height": 0,
+      "maximum_height": 50,
+      "relay_number": 1,
+      "wait_power": 5000,
+      "include_in_test": true,
+      "list_position": [
+        {"position_label": "Antenna front: center",       "x": 5166, "y": -1434, "z": 920, "rx": 1776, "ry": -655, "rz": -426},
+        {"position_label": "Antenna front: corner X+ Y+", "x": 5083, "y": -1562, "z": 991, "rx": 1776, "ry": -655, "rz": -426},
+        {"position_label": "Antenna front: corner X- Y+", "x": 5037, "y": -1519, "z": 854, "rx": 1776, "ry": -655, "rz": -426},
+        {"position_label": "Antenna front: corner X- Y-", "x": 5249, "y": -1306, "z": 849, "rx": 1776, "ry": -655, "rz": -426},
+        {"position_label": "Antenna front: corner X+ Y-", "x": 5295, "y": -1349, "z": 986, "rx": 1776, "ry": -655, "rz": -426}
+      ]
+    }
+  ]
+}

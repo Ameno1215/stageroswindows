@@ -4,13 +4,14 @@ Point list + Excel template for the reader mapping test (test404.py).
 One "point" = one robot pose where the operator runs N manual tests.
 Every point has a unique, sortable ID:
 
-    R{reader_idx}P{pos_idx}-H{height_idx:02d}-S{spiral_idx:03d}
-    e.g.  R0P0-H01-S012
+    R{reader_idx}P{pos_idx}-H{height_idx:02d}-SX{dx_mm}Y{dy_mm}
+    e.g.  R0P0-H01-SX+10Y-05   (dx = +10 mm, dy = -5 mm)
 
     reader_idx : index of the reader in the JSON "list_readers" (stable, even with include_in_test filtering)
     pos_idx    : index of the position in the reader "list_position"
     height_idx : 0 = lowest height (Z_START), then +STEP_Z each level
-    spiral_idx : order of the point in the square spiral (0 = centre)
+    SX..Y..    : dx and dy of the point in mm (TOOL frame), signed, 2 digits
+                 (one decimal if the step is not a whole number of mm, e.g. SX+02.5Y-07.5)
 
 dx / dy / dz are given in mm, in the TOOL frame, relative to the JSON position
 (dz = height above the reading position).
@@ -66,8 +67,16 @@ def height_levels(z_start, step_z, max_z):
     return [z_start + i * step_z for i in range(n + 1)]
 
 
-def point_id(reader_idx, pos_idx, height_idx, spiral_idx):
-    return f"R{reader_idx}P{pos_idx}-H{height_idx:02d}-S{spiral_idx:03d}"
+def _mm(v):
+    """Signed mm for the ID: +05, -10, or +02.5 when not a whole number."""
+    v = round(v, 3)
+    if abs(v - round(v)) < 1e-6:
+        return f"{int(round(v)):+03d}"
+    return f"{v:+05.1f}"
+
+
+def point_id(reader_idx, pos_idx, height_idx, dx_mm, dy_mm):
+    return f"R{reader_idx}P{pos_idx}-H{height_idx:02d}-SX{_mm(dx_mm)}Y{_mm(dy_mm)}"
 
 
 def build_points(included_readers, step_xy, max_x, max_y, step_z, max_z, z_start=0.0):
@@ -85,7 +94,7 @@ def build_points(included_readers, step_xy, max_x, max_y, step_z, max_z, z_start
             for h_idx, h in enumerate(heights):
                 for s_idx, (ix, iy) in enumerate(spiral):
                     points.append({
-                        "id": point_id(reader_idx, pos_idx, h_idx, s_idx),
+                        "id": point_id(reader_idx, pos_idx, h_idx, ix * step_xy * 1000, iy * step_xy * 1000),
                         "reader_idx": reader_idx,
                         "reader_model": reader.reader_model,
                         "reader_name": reader.reader_name,
@@ -183,11 +192,12 @@ def build_excel(points, path, params, n_tests=20):
         "2. The robot prints the point ID at each move: find that ID in column A (Ctrl+F) and type the result.",
         "3. The heatmap sheets (HM ...) and 'Summary' update by themselves (success rate, red 0% -> green 100%).",
         "",
-        "Point ID format: R<reader>P<position>-H<height>-S<spiral>, e.g. R0P0-H01-S012",
+        "Point ID format: R<reader>P<position>-H<height>-SX<dx>Y<dy>, e.g. R0P0-H01-SX+10Y-05",
         "  R = reader index in the JSON list_readers, P = position index in list_position",
-        "  H = height level (00 = lowest), S = order in the square spiral (000 = centre)",
+        "  H = height level (00 = lowest), SX..Y.. = dx and dy of the point in mm (SX+00Y+00 = centre)",
+        "  The 'Spiral idx' column gives the visiting order inside the spiral (0 = centre).",
         "dx, dy, dz are in mm in the TOOL frame, relative to the JSON position (dz = height above it).",
-        "Heatmaps: columns = dx, rows = dy (+dy on top). Each grid = one height.",
+        "Heatmaps: rows = dx (+dx on top), columns = dy. Each grid = one height.",
         "",
         "Do not rename the 'Points' sheet or move its columns: the heatmaps read it by ID.",
     ]
@@ -249,10 +259,11 @@ def build_excel(points, path, params, n_tests=20):
         ws["A1"] = (f"Reader #{r_idx} {first['reader_model']} ({first['reader_name']}) - "
                     f"position {p_idx} '{first['pos_label']}'")
         ws["A1"].font = Font(bold=True, size=13)
-        ws["A2"] = "Success rate per point. Columns = dx (mm), rows = dy (mm), TOOL frame. Blank = not filled yet."
+        ws["A2"] = "Success rate per point. Rows = dx (mm, +dx on top), columns = dy (mm), TOOL frame. Blank = not filled yet."
 
-        ixs = sorted({p["ix"] for p in gpts})
-        iys = sorted({p["iy"] for p in gpts}, reverse=True)
+        # rows = dx (descending: +dx on top), columns = dy (ascending)
+        row_ix = sorted({p["ix"] for p in gpts}, reverse=True)
+        col_iy = sorted({p["iy"] for p in gpts})
         heights = sorted({p["height_idx"] for p in gpts})
         by_key = {(p["height_idx"], p["ix"], p["iy"]): p for p in gpts}
 
@@ -260,34 +271,34 @@ def build_excel(points, path, params, n_tests=20):
         for h in heights:
             hp = next(p for p in gpts if p["height_idx"] == h)
             ws.cell(row=row, column=1, value=f"Height H{h:02d} - dz = {hp['dz_mm']:.1f} mm").font = bold
-            mean_cell = ws.cell(row=row, column=len(ixs) + 3)
+            mean_cell = ws.cell(row=row, column=len(col_iy) + 3)
             row += 1
-            ws.cell(row=row, column=1, value="dy \\ dx").font = bold
+            ws.cell(row=row, column=1, value="dx \\ dy").font = bold
             ws.cell(row=row, column=1).fill = axis_fill
-            for j, ix in enumerate(ixs):
-                c = ws.cell(row=row, column=2 + j, value=by_key[(h, ix, iys[0])]["dx_mm"])
+            for j, iy in enumerate(col_iy):
+                c = ws.cell(row=row, column=2 + j, value=by_key[(h, row_ix[0], iy)]["dy_mm"])
                 c.font, c.fill, c.alignment, c.border = bold, axis_fill, center, box
             grid_top = row + 1
-            for i, iy in enumerate(iys):
+            for i, ix in enumerate(row_ix):
                 rr = grid_top + i
-                c = ws.cell(row=rr, column=1, value=by_key[(h, ixs[0], iy)]["dy_mm"])
+                c = ws.cell(row=rr, column=1, value=by_key[(h, ix, col_iy[0])]["dx_mm"])
                 c.font, c.fill, c.alignment, c.border = bold, axis_fill, center, box
-                for j, ix in enumerate(ixs):
+                for j, iy in enumerate(col_iy):
                     pid = by_key[(h, ix, iy)]["id"]
                     c = ws.cell(row=rr, column=2 + j,
                                 value=f'=IFERROR(INDEX(\'{pts_name}\'!$N:$N,MATCH("{pid}",\'{pts_name}\'!$A:$A,0)),"")')
                     c.number_format = "0%"
                     c.alignment, c.border = center, box
-            grid_bottom = grid_top + len(iys) - 1
-            rng = f"B{grid_top}:{get_column_letter(1 + len(ixs))}{grid_bottom}"
+            grid_bottom = grid_top + len(row_ix) - 1
+            rng = f"B{grid_top}:{get_column_letter(1 + len(col_iy))}{grid_bottom}"
             ws.conditional_formatting.add(rng, rate_scale())
             mean_cell.value = f'=IFERROR("Mean: "&TEXT(AVERAGE({rng}),"0%"),"Mean: -")'
             mean_cell.font = bold
-            summary_rows.append((r_idx, first["reader_model"], p_idx, first["pos_label"], h, hp["dz_mm"], len(iys) * len(ixs)))
+            summary_rows.append((r_idx, first["reader_model"], p_idx, first["pos_label"], h, hp["dz_mm"], len(row_ix) * len(col_iy)))
             row = grid_bottom + 3
 
         ws.column_dimensions["A"].width = 12
-        for j in range(len(ixs)):
+        for j in range(len(col_iy)):
             ws.column_dimensions[get_column_letter(2 + j)].width = 8
 
     # ---------------- Summary ----------------
