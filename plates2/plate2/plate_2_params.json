@@ -23,12 +23,12 @@
       "list_position": [
         {
           "position_label": "Antenna back: center",
-          "x": 4821,
-          "y": 1192,
-          "z": 995,
-          "rx": -144,
-          "ry": 39,
-          "rz": -51
+          "x": 4834,
+          "y": 1179,
+          "z": 999,
+          "rx": 1799,
+          "ry": 512,
+          "rz": -1443
         }
       ]
     },
@@ -47,12 +47,12 @@
       "list_position": [
         {
           "position_label": "Antenna front: center",
-          "x": 5167,
+          "x": 5166,
           "y": -1434,
-          "z": 921,
-          "rx": 123,
-          "ry": 40,
-          "rz": 66
+          "z": 920,
+          "rx": 1776,
+          "ry": -655,
+          "rz": -426
         }
       ]
     }

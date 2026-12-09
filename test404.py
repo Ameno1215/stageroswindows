@@ -1,100 +1,68 @@
 import math
 import time
+import csv
+from datetime import datetime
 from motion_http_client import MotionRobotClient
 from math import pi
 from utils.plate import load_reader_plate_from_file
+from utils.spiral_map import build_points, describe, write_points_csv, build_excel
 from pathlib import Path
+import json
 import urllib.parse
 from utils.logger_worker import tail_linux_logs, win_logger, LINUX_LOG_PATH
 import threading
 import argparse
-import colorsys
 
 
-parser = argparse.ArgumentParser(description="Test file to command real robot")
+parser = argparse.ArgumentParser(description="Reader mapping test: square spirals on several heights above each reader position")
 parser.add_argument("--real-robot", action="store_false",
                     help="Connect to the real robot (default: simulation)")
-parser.add_argument("--model", choices=["vs060", "vp5243", "tx40", "lite6"], default="vs060",
-                    help="Robot model to use (default: vs060)")
+parser.add_argument("--export-only", action="store_true",
+                    help="Only write the point list (CSV) and the Excel template, do not move the robot")
+parser.add_argument("--no-wait", action="store_true",
+                    help="Do not wait for the operator at each point (dry run in simulation)")
 
 args = parser.parse_args()
 
 SIM = args.real_robot
-MODEL = args.model
+MODEL = "vs060"             # DENSO VS060 only
 
 
-STAUBLI_PLATE_OFFSET = 0.15
-# STAUBLI_PLATE_OFFSET = 0.11
-OFFSET = 0.0
-# OFFSET = 0.07
 # CARTESIAN_PATH = False
 
-CARTESIAN_PATH = False
-CARTESIAN_ALL = True
-STAUBLI_SPEED = 0.5
-SAFETY = 0.00
+CARTESIAN_PATH = False      # planning of the approach move (joint space)
+CARTESIAN_ALL = True        # all the small moves of the spiral are cartesian
 SPEED = 0.5
 ACCEL = 0.5
 PLATES = "plates2"
-PLATES_STAUBLI = "platesStaubli"
-
-NUMBER_OF_TEST = 10
-CARD = 1
-
-CARD_THICKNESS = 0.0008        # m, thickness of one card (align with getCardHeightRos)
-DELTA_SUCTION_CUPS = 2 / 1000  # size of the suction cup between card stack and tool
-APPROACH_HEIGHT = 0.2          # m, height above the stack before descending
-DROP_MARGIN = 0.0              # m, extra height when releasing (0.01 in the app)
-
-box_source = 1
-box1 = {
-    "box_number": 1,
-    "position": {
-        "x": 0.2581,
-        "y": 0.1361,
-        "z": 0.008,
-        "rx": 180*pi/180,
-        "ry": 0,
-        "rz": -90*pi/180
-    }
-}
-box2 = {
-    "box_number": 2,
-    "position": {
-        "x": 0.2618,
-        "y": -0.1192,
-        "z": 0.008,
-        "rx": 180*pi/180,
-        "ry": 0,
-        "rz": -90*pi/180
-    }
-}
-box1_staubli = {
-    "box_number": 1,
-    "position": {
-        "x": 0.12,
-        "y": 0.2,
-        "z": 0.008,
-        "rx": 180*pi/180,
-        "ry": 0,
-        "rz": -90*pi/180
-    }
-}
-box2_staubli = {
-    "box_number": 2,
-    "position": {
-        "x": 0.12,
-        "y": -0.2,
-        "z": 0.008,
-        "rx": 180*pi/180,
-        "ry": 0,
-        "rz": -90*pi/180
-    }
-}
-
 
 base_path = Path.cwd()
-rel_path_to_stl = "card_storage/boitier.STL"
+
+# =============================================================================
+#                         MAPPING PARAMETERS  (metres)
+# =============================================================================
+# Plate JSON: only the readers with "include_in_test": true are tested
+PLATE_JSON = base_path / PLATES / "plate2" / "plate_2_params.json"
+
+# Square spiral in the TOOL frame, centred on the JSON position
+STEP_XY = 0.01             # m, distance between two points of the spiral
+MAX_X = 0.040               # m, the spiral covers dx in [-MAX_X, +MAX_X]
+MAX_Y = 0.040               # m, the spiral covers dy in [-MAX_Y, +MAX_Y]
+
+# Heights above the JSON position (along the tool Z axis)
+Z_START = 0.000             # m, lowest height (0 = exactly the JSON position)
+STEP_Z = 0.010              # m, distance between two heights
+MAX_Z = 0.020               # m, highest height  -> heights = Z_START, Z_START+STEP_Z, ... <= MAX_Z
+
+APPROACH_Z = 0.05           # m, approach height above the position (same as before)
+HOP_Z = 0.000               # m, lift between two points of the same spiral (0 = slide directly)
+TOOL_Z_SIGN = 1             # +1: tool +Z points towards the reader (as in the old test). Set -1 if it goes the wrong way
+
+N_TESTS = 20                # manual tests per point (only written in the Excel)
+START_AT_ID = None          # e.g. "R0P0-H01-S012" to restart from a point after a stop; None = from the start
+RESULTS_DIR = base_path / "results_mapping"
+# =============================================================================
+
 
 def to_path_real(input):
     abs_path_to_stl = base_path / input
@@ -109,17 +77,172 @@ def to_path_real(input):
     return f"file://{urllib.parse.quote(wsl_path)}"
 
 
+# #############################################################################
+# #############################################################################
+# ##                                                                         ##
+# ##                >>>>>>>   PASTE YOUR RELAY CODE HERE   <<<<<<<           ##
+# ##                                                                         ##
+# ##   Called when you type "relay" while the robot waits on a point.        ##
+# ##   Must switch the relay(s) OFF, wait, then switch them back ON.         ##
+# ##   relay_number and wait_power_ms come from the reader in the JSON       ##
+# ##   ("relay_number", "wait_power"), use them or ignore them.              ##
+# ##                                                                         ##
+# #############################################################################
+# #############################################################################
+def relay_off_on(relay_number, wait_power_ms):
+    win_logger.info(f"RELAY {relay_number}: OFF -> ON (wait_power = {wait_power_ms} ms)")
+
+    # ---------------------------------------------------------------------
+    # >>> relay OFF <<<
+    # ---------------------------------------------------------------------
+
+    # ---------------------------------------------------------------------
+    # >>> wait (e.g. time.sleep(1)) <<<
+    # ---------------------------------------------------------------------
+
+    # ---------------------------------------------------------------------
+    # >>> relay ON  <<<
+    # ---------------------------------------------------------------------
+
+    # ---------------------------------------------------------------------
+    # >>> wait for the reader to boot (e.g. time.sleep(wait_power_ms / 1000)) <<<
+    # ---------------------------------------------------------------------
+
+    win_logger.warning("relay_off_on() is still a placeholder: paste your relay code in test404.py")
+
+
+def operator_wait(point):
+    """Robot is on the point: wait for the operator.
+    ENTER -> next point | 'relay' -> relays OFF/ON then wait again | 'q' -> stop the test.
+    Returns (continue?, number of relay cycles done on this point)."""
+    relay_cycles = 0
+    if args.no_wait:
+        return True, relay_cycles
+    while True:
+        ans = input(f"  [{point['id']}]  ENTER = next point | 'relay' = relays OFF/ON | 'q' = stop  > ").strip().lower()
+        if ans == "":
+            return True, relay_cycles
+        if ans == "relay":
+            relay_off_on(point["relay_number"], point["_raw"].get("wait_power"))
+            relay_cycles += 1
+            print(f"  [{point['id']}]  relays cycled ({relay_cycles}x on this point), run your {N_TESTS} tests")
+            continue
+        if ans in ("q", "quit", "stop"):
+            return False, relay_cycles
+        print("  unknown command (ENTER / relay / q)")
+
+
+def move_tool(robot, dx, dy, dz):
+    """Relative cartesian move in the TOOL frame. dz > 0 = towards the reader (when TOOL_Z_SIGN = 1)."""
+    if abs(dx) < 1e-9 and abs(dy) < 1e-9 and abs(dz) < 1e-9:
+        return
+    robot.move_to_pose(
+        x=dx, y=dy, z=TOOL_Z_SIGN * dz,
+        r1=0, r2=0, r3=0,
+        rotation_format="RPY",
+        reference_frame="TOOL",
+        cartesian_path=CARTESIAN_ALL,
+        is_relative=True,
+        execute=True
+    )
+
+
+def go_to(robot, cur, tx, ty, th):
+    """Move from the current offset cur = [x, y, height] to (tx, ty, th), all in the TOOL frame,
+    relative to the JSON position (height = distance above it).
+    Going up: Z first then XY. Going down: XY first then Z (never slide sideways at a lower height)."""
+    cx, cy, ch = cur
+    if th > ch + 1e-9:
+        move_tool(robot, 0, 0, -(th - ch))          # up
+        move_tool(robot, tx - cx, ty - cy, 0)       # sideways at the new height
+    elif th < ch - 1e-9:
+        move_tool(robot, tx - cx, ty - cy, 0)       # sideways at the current (higher) height
+        move_tool(robot, 0, 0, ch - th)             # down
+    else:
+        if HOP_Z > 0 and (abs(tx - cx) > 1e-9 or abs(ty - cy) > 1e-9):
+            move_tool(robot, 0, 0, -HOP_Z)          # small lift
+            move_tool(robot, tx - cx, ty - cy, 0)
+            move_tool(robot, 0, 0, HOP_Z)           # back down
+        else:
+            move_tool(robot, tx - cx, ty - cy, 0)   # slide on the same height
+    cur[:] = [tx, ty, th]
+
+
+def load_included_readers(json_path):
+    plate = load_reader_plate_from_file(json_path)
+    with open(json_path, "r") as f:
+        raw_readers = json.load(f).get("list_readers", [])
+    included = [(i, reader, raw_readers[i]) for i, reader in enumerate(plate.readers) if reader.include_in_test]
+    return plate, included
+
+
+def export_points(points):
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    params = {
+        "Plate JSON": str(PLATE_JSON.name),
+        "Robot model": MODEL,
+        "STEP_XY (mm)": STEP_XY * 1000,
+        "MAX_X (mm)": MAX_X * 1000,
+        "MAX_Y (mm)": MAX_Y * 1000,
+        "Z_START (mm)": Z_START * 1000,
+        "STEP_Z (mm)": STEP_Z * 1000,
+        "MAX_Z (mm)": MAX_Z * 1000,
+        "HOP_Z (mm)": HOP_Z * 1000,
+        "Generated": stamp,
+    }
+    csv_path = write_points_csv(points, RESULTS_DIR / f"points_{stamp}.csv")
+    win_logger.info(f"Point list written: {csv_path}")
+    try:
+        xlsx_path = build_excel(points, RESULTS_DIR / f"mapping_results_{stamp}.xlsx", params, n_tests=N_TESTS)
+        win_logger.info(f"Excel template written: {xlsx_path}")
+    except ImportError:
+        win_logger.warning("openpyxl not installed (pip install openpyxl): Excel template not written, CSV only")
+    return stamp
 
 
 def run():
+    # ------------------------------------------------------------------
+    # Point list (same list for the robot and for the Excel rows)
+    # ------------------------------------------------------------------
+    plate, included = load_included_readers(PLATE_JSON)
+    if not included:
+        win_logger.error(f"No reader with include_in_test = true in {PLATE_JSON}")
+        return
+    for r_idx, reader, _ in included:
+        win_logger.info(f"Reader included: #{r_idx} {reader.reader_model} ({reader.reader_name}), "
+                        f"{len(reader.positions)} position(s)")
+
+    points = build_points(included, STEP_XY, MAX_X, MAX_Y, STEP_Z, MAX_Z, Z_START)
+    n_spiral = len({p["spiral_idx"] for p in points})
+    n_height = len({p["height_idx"] for p in points})
+    win_logger.info(f"{len(points)} points = {n_spiral} spiral points x {n_height} heights x positions")
+
+    stamp = export_points(points)
+    if args.export_only:
+        return
+
+    start_index = 0
+    if START_AT_ID is not None:
+        ids = [p["id"] for p in points]
+        if START_AT_ID not in ids:
+            win_logger.error(f"START_AT_ID {START_AT_ID} is not in the point list")
+            return
+        start_index = ids.index(START_AT_ID)
+        win_logger.info(f"Restarting from {START_AT_ID} (point {start_index + 1}/{len(points)})")
+
+    visit_log_path = RESULTS_DIR / f"visits_{stamp}.csv"
+
+    # ------------------------------------------------------------------
+    # Robot init
+    # ------------------------------------------------------------------
     linux_log_path = LINUX_LOG_PATH
 
     time.sleep(3)
-    
+
     # Start the log reader in a background daemon thread
     log_thread = threading.Thread(
-        target=tail_linux_logs, 
-        args=(linux_log_path,), 
+        target=tail_linux_logs,
+        args=(linux_log_path,),
         daemon=True
     )
     log_thread.start()
@@ -128,386 +251,155 @@ def run():
 
     win_logger.info(f"Health: {robot.health()}")
     win_logger.info(f"Initialising robot")
-    robot.init_robot(model=MODEL, 
-                           velocity_scale=0.1, 
-                           accel_scale=0.1, 
-                           planning_time=10, 
-                           planning_attempts=20, 
-                           allow_replanning=True, 
+    robot.init_robot(model=MODEL,
+                           velocity_scale=0.1,
+                           accel_scale=0.1,
+                           planning_time=10,
+                           planning_attempts=20,
+                           allow_replanning=True,
                            planner_id="RRTConnect")
 
-    if MODEL == "lite6" or MODEL == "tx40":
-        robot.set_scaling(velocity_scale=STAUBLI_SPEED, accel_scale=ACCEL, cartesian_speed=SPEED)
-    else:
-        robot.set_scaling(velocity_scale=SPEED, accel_scale=ACCEL)
+    robot.set_scaling(velocity_scale=SPEED, accel_scale=ACCEL)
 
     robot.clear_environment()
 
-    if MODEL == "tx40":
-        robot.load_environnement("/home/antonin/Documents/ROBOT IN GROUPE/stageroswindows/env/tx40.json")
-    elif MODEL == "lite6":
-        robot.load_environnement("/home/antonin/Documents/ROBOT IN GROUPE/stageroswindows/env/lite6.json")
-    else:
-        robot.load_environnement("/home/antonin/Documents/ROBOT IN GROUPE/stageroswindows/env/vs060.json")
+    robot.load_environnement("/home/antonin/Documents/ROBOT IN GROUPE/stageroswindows/env/vs060.json")
     robot.clear_trace()
 
-    robot.set_virtual_fence(False)
-    
-    
+
     time.sleep(2)
 
     print(robot.set_servo_on(True))
+    # robot.move_joints([-0.95, 46.5, 117.64, 132.64, 39.33, 15], angle_format="DEG")
+    # robot.get_current_pose()
+    # time.sleep(5)
+    # robot.move_to_home()
+    # robot.move_joints([5.21, 60.87, 105.83, -123.68, 57.58, -13.24], angle_format="DEG")
+    # robot.get_current_pose()
+    # time.sleep(5)
+    # robot.move_to_home()
+
+    # return
 
     # robot.start_trace()
-    
+
     robot.move_to_home()
 
-    inputStorage = None
-    outputStorage = None
-    if MODEL == "lite6" or MODEL == "tx40":
-        inputStorage = box1_staubli
-        outputStorage = box2_staubli
-    else:
-        inputStorage = box1
-        outputStorage = box2
+    # Reader boxes in the scene (only the tested readers)
+    for r_idx, reader, _ in included:
+        for p_idx, pos in enumerate(reader.positions):
+            robot.manage_box(
+                box_id=f"R{r_idx}P{p_idx}",
+                x=pos.x, y=pos.y, z=pos.z,
+                r1=pos.rx, r2=pos.ry, r3=pos.rz,
+                size_x=0.06, size_y=0.09, size_z=0.02, a=0.7,
+                action="ADD",
+                enable_collision=False
+            )
 
-    number_of_cards = CARD
+    # The card must already be on the tool (suction cup)
+    # if not SIM:
+    #     robot.pump_grab()
+    if not args.no_wait:
+        input("Put the card on the tool, then press ENTER to start the mapping > ")
 
-    # Number of cards currently in each box, keyed by box number.
-    # Single source of truth for the Z of the moves AND for the id of the boxes,
-    # so everything stays correct when input/output are swapped.
-    stack_count = {
-        inputStorage["box_number"]: number_of_cards,
-        outputStorage["box_number"]: 0,
-    }
+    # ------------------------------------------------------------------
+    # Mapping loop: reader -> position -> height -> spiral point
+    # ------------------------------------------------------------------
+    cur = None              # current offset [x, y, height] in the TOOL frame of the current position
+    current_pos_key = None  # (reader_idx, pos_idx) the robot is currently on
+    stopped = False
 
-    if MODEL == "tx40":
-        plates_dir = base_path / PLATES_STAUBLI
-    else:
-        plates_dir = base_path / PLATES
+    robot.start_trace()
 
-    # for plate_index, plate_dir in enumerate(sorted(plates_dir.glob("plate*"))):
-    #     print(plate_dir)
+    with open(visit_log_path, "w", newline="", encoding="utf-8") as vf:
+        visits = csv.writer(vf, delimiter=";")
+        visits.writerow(["id", "arrived_at", "left_at", "relay_cycles"])
 
-    # Iterate over all items in the 'plates' directory that start with 'plate'
-    for plate_index, plate_dir in enumerate(sorted(plates_dir.glob("plate*"))):
+        for n, point in enumerate(points[start_index:], start=start_index + 1):
+            pos = point["_pos"]
+            pos_key = (point["reader_idx"], point["pos_idx"])
 
-        # Ensure it's actually a directory (and not a file named plate_something)
-        if plate_dir.is_dir():
-            
-            # Look for the JSON file inside this sub-directory
-            json_files = list(plate_dir.glob("*.json"))
-            
-            if json_files:
-                json_path = json_files[0] # Take the first (and supposedly only) JSON file
-                print(f'Loading plate from: {json_path.name}')
-                
-                # Load the plate
-                plate = load_reader_plate_from_file(json_path)
-                win_logger.info(f"Testing plate : {plate.plate_number}")
+            # ---- new reader position: approach it (no return to home between positions) ----
+            if pos_key != current_pos_key:
+                if cur is not None:
+                    go_to(robot, cur, 0.0, 0.0, APPROACH_Z)   # leave the previous position from above
 
-                for reader in plate.readers:
-                    for pos in reader.positions:
-                        if MODEL == "lite6" or MODEL == "tx40":
-                            robot.manage_box(
-                                box_id=f"{reader.reader_name}_{pos.position_label}",
-                                x=pos.x-STAUBLI_PLATE_OFFSET, y=pos.y, z=pos.z,
-                                r1=pos.rx, r2=pos.ry, r3=pos.rz,
-                                size_x=0.06, size_y=0.09, size_z=0.02,
-                                action="ADD",
-                                enable_collision=False
-                            )
-                        else:
-                            robot.manage_box(
-                                box_id=f"{reader.reader_name}_{pos.position_label}",
-                                x=pos.x, y=pos.y, z=pos.z,
-                                r1=pos.rx, r2=pos.ry, r3=pos.rz,
-                                size_x=0.06, size_y=0.09, size_z=0.02, a=0.7,
-                                action="ADD",
-                                enable_collision=False
-                            )
-                
-                # if MODEL == "lite6" or MODEL == "tx40":
-                #     robot.manage_mesh(
-                #         mesh_id=f"plaque{plate.plate_number}",
-                #         mesh_path=to_path_real(plate.mesh_path),
-                #         x=0.557+0.135/2-STAUBLI_PLATE_OFFSET+plate.mesh_offset_x, y=-0.25+plate.mesh_offset_y, z=0+plate.mesh_offset_z,
-                #         r1=pi/180*plate.mesh_rotation_x, r2=pi/180*plate.mesh_rotation_y, r3=pi/180*plate.mesh_rotation_z,
-                #         rotation_format="RPY",
-                #         a=1, r=0, g=1, b=0,
-                #         action="ADD"
-                #     )
-                # else:
-                #     robot.manage_mesh(
-                #         mesh_id=f"plaque{plate.plate_number}",
-                #         mesh_path=to_path_real(plate.mesh_path),
-                #         x=0.557+0.135/2+plate.mesh_offset_x, y=-0.25+plate.mesh_offset_y, z=0+plate.mesh_offset_z,
-                #         r1=pi/180*plate.mesh_rotation_x, r2=pi/180*plate.mesh_rotation_y, r3=pi/180*plate.mesh_rotation_z,
-                #         rotation_format="RPY",
-                #         a=1, r=0, g=1, b=0,
-                #         action="ADD"
-                #     )       
+                win_logger.info(f"===== Approaching reader #{point['reader_idx']} {point['reader_model']} "
+                                f"position {point['pos_idx']} '{point['pos_label']}' =====")
+                robot.move_approach(
+                    x=pos.x, y=pos.y, z=pos.z,
+                    r1=pos.rx, r2=pos.ry, r3=pos.rz,
+                    z_offset=APPROACH_Z,
+                    rotation_format="RPY",
+                    cartesian_path=CARTESIAN_PATH,
+                    execute=True
+                )
+                # ###########################################################
+                # ##  ROBOT IS ABOVE THE POSITION (APPROACH_Z above it)    ##
+                # ##  -> from here every move is relative, in TOOL frame   ##
+                # ###########################################################
+                cur = [0.0, 0.0, APPROACH_Z]
+                current_pos_key = pos_key
 
-                for reader_index, reader in enumerate(plate.readers):
-                    # Initial stack: created ONCE, on the first reader of the first plate.
-                    # Afterwards the boxes follow the cards through the ADD/REMOVE below.
-                    if plate_index == 0 and reader_index == 0:
-                        for u in range(number_of_cards):
-                            hue = (u / max(number_of_cards, 1)) % 1.0
-                            r_, g_, b_ = colorsys.hsv_to_rgb(hue, 0.85, 0.95)
-                            robot.manage_box(box_id=f"storage_{inputStorage['box_number']}_{u}",
-                                             x=inputStorage["position"]["x"],
-                                             y=inputStorage["position"]["y"],
-                                             # the position retrieved from the card box is like a card already
-                                             # caught, so there is actually the size of the suction cup
-                                             # between card stack and tool
-                                             z=inputStorage["position"]["z"] + OFFSET + u*CARD_THICKNESS - DELTA_SUCTION_CUPS,
-                                             r1=0,
-                                             r2=inputStorage["position"]["ry"],
-                                             r3=inputStorage["position"]["rz"],
-                                             rotation_format="RPY",
-                                             size_y=0.09,
-                                             size_x=0.06,
-                                             size_z=CARD_THICKNESS,
-                                             r=r_,
-                                             g=g_,
-                                             b=b_,
-                                             action="ADD",
-                                             )
+            # ---- move to the point (TOOL frame, relative to the JSON position) ----
+            go_to(robot, cur, point["_dx"], point["_dy"], point["_dz"])
 
-                    win_logger.info(f'Testing reader: {reader.reader_name}')
-                    for card in range(number_of_cards):
-                        if card == 0 and reader_index !=0:
-                            # the card is still on the suction cup from the previous reader
-                            pass
-                        else:                      
-                            win_logger.info(f'Robot is going to take card {card} by move pose')
+            # #################################################################
+            # #################################################################
+            # ##                                                             ##
+            # ##     ROBOT IS ON THE POINT  ->  OPERATOR                     ##
+            # ##       1. type "relay" to switch the relays OFF then ON      ##
+            # ##          (code to paste in relay_off_on() above)            ##
+            # ##       2. run the 20 tests in the test software              ##
+            # ##       3. write the successes in the Excel (row = ID)        ##
+            # ##       4. press ENTER to go to the next point                ##
+            # ##                                                             ##
+            # #################################################################
+            # #################################################################
+            print()
+            print("=" * 110)
+            print(f"  POINT {n}/{len(points)}   {describe(point)}")
+            print("=" * 110)
+            arrived = datetime.now().isoformat(timespec="seconds")
+            win_logger.info(f"On point {describe(point)}")
 
-                            # level of the card currently on top of the source stack
-                            input_level = stack_count[inputStorage["box_number"]] - 1
+            go_on, relay_cycles = operator_wait(point)
 
-                            robot.move_to_pose(
-                                x=inputStorage["position"]["x"],
-                                y=inputStorage["position"]["y"],
-                                z=inputStorage["position"]["z"] + OFFSET + input_level*CARD_THICKNESS + APPROACH_HEIGHT,
-                                r1=inputStorage["position"]["rx"],
-                                r2=inputStorage["position"]["ry"],
-                                r3=inputStorage["position"]["rz"],
-                                rotation_format="RPY",
-                                reference_frame="WORLD",
-                                is_relative=False,
-                                cartesian_path=CARTESIAN_PATH,
-                                execute=True
-                            )
+            visits.writerow([point["id"], arrived, datetime.now().isoformat(timespec="seconds"), relay_cycles])
+            vf.flush()
 
-                            robot.move_to_pose(
-                                x=0,
-                                y=0,
-                                z=-APPROACH_HEIGHT,
-                                r1=0,
-                                r2=0,
-                                r3=0,
-                                rotation_format="RPY",
-                                reference_frame="WORLD",
-                                is_relative=True,
-                                cartesian_path=CARTESIAN_ALL,
-                                execute=True
-                            )
+            if not go_on:
+                win_logger.info(f"Stopped by the operator on {point['id']}. "
+                                f"To restart from here: START_AT_ID = \"{point['id']}\"")
+                stopped = True
+                break
 
-                            # if not SIM:
-                            #     robot.pump_grab()
+        # leave the last position from above before going home
+        if cur is not None:
+            go_to(robot, cur, 0.0, 0.0, APPROACH_Z)
 
-                            #     t = time.time()
+    if not stopped:
+        win_logger.info("Mapping finished")
+    win_logger.info(f"Visit log: {visit_log_path}")
 
-                            #     bool_grabbed = False
-                            #     while time.time() - t < 5:
-                            #         print(f'at t={time.time() - t}: {robot.pump_is_grabbed()}')
-                            #         if robot.pump_is_grabbed()["grabbed"]:
-                            #             bool_grabbed = True
-                            #             win_logger.info("Card is grabbed")
-                            #             break
-                                
-                            #     if not bool_grabbed:
-                            #         robot.pump_release()
+    robot.stop_trace()
+    win_logger.info("Going home")
+    robot.move_to_home()
 
-                            # the card left the stack: remove its box and update the count
-                            robot.manage_box(box_id=f"storage_{inputStorage['box_number']}_{input_level}",
-                                             action="REMOVE")
-                            stack_count[inputStorage["box_number"]] -= 1
-
-                            robot.move_to_pose(
-                                x=0,
-                                y=0,
-                                z=APPROACH_HEIGHT,
-                                r1=0,
-                                r2=0,
-                                r3=0,
-                                rotation_format="RPY",
-                                reference_frame="WORLD",
-                                is_relative=True,
-                                cartesian_path=CARTESIAN_ALL,
-                                execute=True
-                            )
-                    
-                        for pos_index, pos in enumerate(reader.positions):
-                            win_logger.info(f'Testing card {card} on position: {pos.position_label} of reader: {reader.reader_name}')
-
-                            if MODEL == "lite6" or MODEL == "tx40":
-                                robot.move_approach(
-                                    x=pos.x-STAUBLI_PLATE_OFFSET, y=pos.y, z=pos.z,
-                                    r1=pos.rx, r2=pos.ry, r3=pos.rz,
-                                    z_offset=0.12,
-                                    rotation_format="RPY",
-                                    cartesian_path=CARTESIAN_PATH,
-                                    execute=True
-                                )
-                            else:
-                                robot.move_approach(
-                                    x=pos.x, y=pos.y, z=pos.z,
-                                    r1=pos.rx, r2=pos.ry, r3=pos.rz,
-                                    z_offset=0.12,
-                                    rotation_format="RPY",
-                                    cartesian_path=CARTESIAN_PATH,
-                                    execute=True
-                                )
-
-                            for k in range(NUMBER_OF_TEST):
-                                robot.move_to_pose(
-                                    x=0, y=0, z=0.12 - SAFETY,
-                                    r1=0, r2=0, r3=0,
-                                    rotation_format="RPY",
-                                    reference_frame="TOOL",
-                                    cartesian_path=CARTESIAN_ALL,
-                                    is_relative=True,
-                                    execute=True
-                                )
-
-                                robot.move_to_pose(
-                                    x=0, y=0, z=-0.12 + SAFETY,
-                                    r1=0, r2=0, r3=0,
-                                    rotation_format="RPY",
-                                    reference_frame="TOOL",
-                                    cartesian_path=CARTESIAN_ALL,
-                                    is_relative=True,
-                                    execute=True
-                                )
-
-                        if card == number_of_cards-1 and reader_index != len(plate.readers)-1:
-                            win_logger.info("Robot don't release the card to gain time")
-                            pass
-                        else:
-                            win_logger.info(f'Robot is going to release card: {card} by move pose')
-
-                            # level the card will occupy once dropped on the destination stack
-                            output_level = stack_count[outputStorage["box_number"]]
-
-                            robot.move_to_pose(
-                                x=outputStorage["position"]["x"],
-                                y=outputStorage["position"]["y"],
-                                z=outputStorage["position"]["z"] + OFFSET + output_level*CARD_THICKNESS + DROP_MARGIN + APPROACH_HEIGHT,
-                                r1=outputStorage["position"]["rx"],
-                                r2=outputStorage["position"]["ry"],
-                                r3=outputStorage["position"]["rz"],
-                                rotation_format="RPY",
-                                reference_frame="WORLD",
-                                is_relative=False,
-                                cartesian_path=CARTESIAN_PATH,
-                                execute=True
-                            )
-
-                            robot.move_to_pose(
-                                x=0,
-                                y=0,
-                                z=-APPROACH_HEIGHT,
-                                r1=0,
-                                r2=0,
-                                r3=0,
-                                rotation_format="RPY",
-                                reference_frame="WORLD",
-                                is_relative=True,
-                                cartesian_path=CARTESIAN_ALL,
-                                execute=True
-                            )
-
-                            # if not SIM:
-                            #     robot.pump_release()
-
-                            # the card joined the destination stack: add its box and update the count
-                            hue = (output_level / max(number_of_cards, 1)) % 1.0
-                            r_, g_, b_ = colorsys.hsv_to_rgb(hue, 0.85, 0.95)
-                            robot.manage_box(box_id=f"storage_{outputStorage['box_number']}_{output_level}",
-                                             x=outputStorage["position"]["x"],
-                                             y=outputStorage["position"]["y"],
-                                             # the position retrieved from the card box is like a card already
-                                             # caught, so there is actually the size of the suction cup
-                                             # between card stack and tool
-                                             z=outputStorage["position"]["z"] + OFFSET + output_level*CARD_THICKNESS - DELTA_SUCTION_CUPS,
-                                             r1=0,
-                                             r2=outputStorage["position"]["ry"],
-                                             r3=outputStorage["position"]["rz"],
-                                             rotation_format="RPY",
-                                             size_y=0.09,
-                                             size_x=0.06,
-                                             size_z=CARD_THICKNESS,
-                                             r=r_,
-                                             g=g_,
-                                             b=b_,
-                                             action="ADD",
-                                             )
-                            stack_count[outputStorage["box_number"]] += 1
-
-                            robot.move_to_pose(
-                                x=0,
-                                y=0,
-                                z=APPROACH_HEIGHT,
-                                r1=0,
-                                r2=0,
-                                r3=0,
-                                rotation_format="RPY",
-                                reference_frame="WORLD",
-                                is_relative=True,
-                                cartesian_path=CARTESIAN_ALL,
-                                execute=True
-                            )
-
-                    if MODEL == "lite6" or MODEL == "tx40":
-                        if inputStorage is box1_staubli:
-                            inputStorage = box2_staubli
-                            outputStorage = box1_staubli
-                        else:
-                            inputStorage = box1_staubli
-                            outputStorage = box2_staubli
-                    else:
-                        if inputStorage is box1:
-                            inputStorage = box2
-                            outputStorage = box1
-                        else:
-                            inputStorage = box1
-                            outputStorage = box2
-                win_logger.info("Going home")
-                robot.move_to_home()     
-
-                for reader in plate.readers:
-                    for pos in reader.positions:
-                        robot.manage_box(
-                            box_id=f"{reader.reader_name}_{pos.position_label}",
-                            action="REMOVE"
-                        )      
-
-                # robot.manage_mesh(
-                #     mesh_id=f"plaque{plate.plate_number}",
-                #     action="REMOVE"
-                # )
+    for r_idx, reader, _ in included:
+        for p_idx, _pos in enumerate(reader.positions):
+            robot.manage_box(box_id=f"R{r_idx}P{p_idx}", action="REMOVE")
 
     time.sleep(2)
 
     print(robot.set_servo_on(False))
     # robot.stop_trace()
-    
+
     robot.clear_environment()
 
-    
-         
+
+
 
 if __name__ == "__main__":
     try:
@@ -518,5 +410,3 @@ if __name__ == "__main__":
         win_logger.info("Program interrupted by user.")
     except Exception as e:
         win_logger.error(f"Unexpected error: {e}")
-
-
